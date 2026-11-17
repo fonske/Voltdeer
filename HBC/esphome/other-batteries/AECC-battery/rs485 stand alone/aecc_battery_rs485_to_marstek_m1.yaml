@@ -1,43 +1,53 @@
 substitutions:
   name: marstek-m1                # hostname; first flash from the old name: see "use_address" note under wifi
-  friendly_name: "Marstek m1"     # HA device name -> entity ids become sensor.marstek_m1_*, number.marstek_m1_*, ...
+  friendly_name: "Marstek m1"     # HA device name -> entity ids become sensor.marstek_m4_*, number.marstek_m4_*, ...
 
-  ## ---- Fake Marstek M1 interface for HBC (Home Battery Control) ----
-  battery_device_name: "AECC Battery 1"   # shown on the HBC dashboard (must not be 'unknown')
-  battery_capacity_kwh: "5.12"                 # kWh, usable capacity (not readable from the inverter)
+  ## ---- Fake Marstek M4 interface for HBC (Home Battery Control) ----
+  battery_device_name: "AECC Battery"   # shown on the HBC dashboard (must not be 'unknown')
+  battery_capacity_kwh: "7.68"                 # kWh, usable capacity (not readable from the inverter)
   battery_nominal_voltage: "51.2"              # V, nominal pack voltage (not readable from the inverter)
 
   ## ---- Power control via the battery's own WiFi module (JSON API, TCP 8080) ----
-  aecc_ip: "192.168.0.132"     # <-- IP address of the battery's WiFi module (give it a DHCP reservation)
+  aecc_ip: "192.168.0.209"     # <-- IP address of the battery's WiFi module (give it a DHCP reservation)
+  aecc_json_enabled: "true"    # true = also use the JSON API (energy manager setup, slot 3003, watchdog re-send)
+                               # false = Modbus only (0xFE16); set the energy manager up once elsewhere (vendor app)
   aecc_port: "8080"
   ems_slot_min_interval: "10"   # s, minimum time between JSON updates of schedule slot 3003 (the battery's fallback command)
-  ems_min_soc: "15"             # %, default of "Discharge Limit" (no discharging at or below this SOC)
+  ems_min_soc: "12"             # %, default of "Discharge Limit" (no discharging at or below this SOC)
   ems_max_soc: "100"            # %, default of "Charge Limit" (no charging at or above this SOC)
   ems_max_charge: "2400"        # W, hardware maximum charge power: upper end of "Max Charge Power" and its default
   ems_max_discharge: "2400"     # W, hardware maximum discharge power: upper end of "Max Discharge Power" and its default
 
-## Version 2.0 - Exposes the device to Home Assistant as a Marstek M1 battery for HBC.
+## Version 2.4 - Fixed a memory leak in the JSON API client (reply buffer was never freed; the ESP ran out
+##               of heap and rebooted). New "Heap Free", "Heap Min Free" and "Heap Max Block" sensors.
+## Version 2.3 - API disconnect diagnostics: WiFi power saving off, hotspot fallback after 3 min (was 15 s),
+##               new "WiFi Disconnects" and "Uptime" sensors, the log names the API client that left.
+## Version 2.2 - Modbus life bit: "Modbus Life Bit" toggles on every successful 0xFE06 read (5 s),
+##               "Modbus Online" is on while the last good read is less than 20 s old.
+## Version 2.1 - New substitution aecc_json_enabled: "false" turns off every JSON API request
+##               (Modbus-only control). The JSON entities stay but stay idle.
+## Version 2.0 - Exposes the device to Home Assistant as a Marstek M4 battery for HBC.
 ##               The ESP now takes the HBC commands directly (RS485 Control Mode, Forcible
 ##               Charge/Discharge, Forcible Charge/Discharge Power, User Work Mode) and turns
 ##               them into the 0xFE16 setpoint. The "Power Setpoint" number is removed (HBC
 ##               drives the battery), "Work Mode" is now internal and follows the HBC selects.
-##               Entities HBC needs (with friendly_name "Marstek M1"):
-##                 sensor.marstek_m1_device_name                 number.marstek_m1_max_charge_power
-##                 sensor.marstek_m1_battery_state_of_charge     number.marstek_m1_max_discharge_power
-##                 sensor.marstek_m1_battery_voltage             number.marstek_m1_forcible_charge_power
-##                 sensor.marstek_m1_battery_total_energy        number.marstek_m1_forcible_discharge_power
-##                 sensor.marstek_m1_ac_power                    number.marstek_m1_charge_to_soc
-##                 sensor.marstek_m1_battery_power               select.marstek_m1_rs485_control_mode
-##                 sensor.marstek_m1_inverter_state              select.marstek_m1_user_work_mode
-##                 sensor.marstek_m1_inverter_state_number       select.marstek_m1_forcible_charge_discharge
-##                 sensor.marstek_m1_battery_remaining_capacity
+##               Entities HBC needs (with friendly_name "Marstek M4"):
+##                 sensor.marstek_m4_device_name                 number.marstek_m4_max_charge_power
+##                 sensor.marstek_m4_battery_state_of_charge     number.marstek_m4_max_discharge_power
+##                 sensor.marstek_m4_battery_voltage             number.marstek_m4_forcible_charge_power
+##                 sensor.marstek_m4_battery_total_energy        number.marstek_m4_forcible_discharge_power
+##                 sensor.marstek_m4_ac_power                    number.marstek_m4_charge_to_soc
+##                 sensor.marstek_m4_battery_power               select.marstek_m4_rs485_control_mode
+##                 sensor.marstek_m4_inverter_state              select.marstek_m4_user_work_mode
+##                 sensor.marstek_m4_inverter_state_number       select.marstek_m4_forcible_charge_discharge
+##                 sensor.marstek_m4_battery_remaining_capacity
 ## Version 1.0 - AECC battery over RS485 (Modbus) with local power control via the JSON API (port 8080)
 ##               Register map: makstech/esphome-aecc; work modes and names: StekkerDeal/aecc-battery-local
 #
 
 esphome:
   name: ${name}
-  friendly_name: ${friendly_name}   # required: HA builds the marstek_m1_ entity ids from this
+  friendly_name: ${friendly_name}   # required: HA builds the marstek_m4_ entity ids from this
   min_version: 2026.9.0   # needed for modbus turnaround_time
   name_add_mac_suffix: false
   includes:                # needed for the JSON API client (TCP sockets + background task)
@@ -80,12 +90,22 @@ esp32:
 ## Enable/Disable logging
 logger:
   logs:
-    component: ERROR
+#    component: ERROR      # TEMPORARILY off: shows "took a long time for an operation" warnings
+#                          # (a blocking component). Put it back once the disconnects are found.
     modbus.number: WARN    # the setpoint writer logs every 1 s write at DEBUG
   
 ## Enable Home Assistant API
 api:
-  reboot_timeout: 0s
+  reboot_timeout: 3600s
+  ## Count Home Assistant disconnects (shown as "API Disconnects")
+  on_client_disconnected:
+    ## Fires for EVERY API client (Home Assistant, but also an ESPHome log window): the log line
+    ## below says which one left.
+    - lambda: |-
+        id(api_disconnect_count) += 1;
+        id(api_disconnects).publish_state(id(api_disconnect_count));
+        ESP_LOGW("diag", "API client gone: %s (%s), uptime %u s", client_info.c_str(),
+                 client_address.c_str(), (unsigned) (millis() / 1000));
 #  encryption:
 #    key: !secret aecc_battery_api_encryption_key
 
@@ -100,7 +120,13 @@ wifi:
   password: !secret wifi_password
   reboot_timeout: 0s
   fast_connect: true
-  power_save_mode: LIGHT   # "high" adds latency and dropouts; the ESP is mains-powered anyway
+  power_save_mode: none    # no radio sleep: "light" can miss API keepalives; the ESP is mains-powered anyway
+  ## Count WiFi drops (shown as "WiFi Disconnects"). A drop just before an API disconnect = radio link.
+  on_disconnect:
+    - lambda: |-
+        id(wifi_disconnect_count) += 1;
+        id(wifi_disconnects).publish_state(id(wifi_disconnect_count));
+        ESP_LOGW("diag", "WiFi lost, uptime %u s", (unsigned) (millis() / 1000));
   ## OTA address (= the default). For the FIRST OTA upload after a rename, temporarily put the
   ## OLD hostname here (e.g. aecc-battery.local), flash, then set it back to ${name}.local.
   use_address: ${name}.local
@@ -115,7 +141,7 @@ wifi:
   ap:
     ssid: "${friendly_name} Hotspot"
     password: "configesp"
-    ap_timeout: 15s
+    ap_timeout: 3min     # was 15 s: the hotspot started on every short WiFi blip and slowed reconnecting
 
 ## Debug component (needed for the Reset Reason sensor)
 debug:
@@ -127,7 +153,7 @@ captive_portal:
 web_server:
   port: 80
   version: 3
-  include_internal: False
+  include_internal: True
 #  ota: False
   local: True
   sorting_groups:
@@ -225,6 +251,8 @@ switch:
 ##     the battery falls back to the slot, which equals the target, so nothing changes.
 ##  3. The vendor app's AI mode rewrites the energy manager settings, so they are reasserted
 ##     every 5 minutes while Work Mode is "Custom / Manual".
+##  With aecc_json_enabled: "false", steps 1 and 3 are skipped (and the Work Mode switch to
+##  Self-Consumption no longer reaches the battery): only 0xFE16 is written.
 ## Work Mode (internal), same modes and registers as StekkerDeal/aecc-battery-local:
 ##   Self-Consumption (AI): 3000=1, 3020=3, 3021=1, 3022=1, 3030=0, slot 3003 cleared -> battery's own AI
 ##   Custom / Manual:       3000=1, 3020=6, 3021=0, 3022=0, 3030=1, slot 3003 = target power,
@@ -473,6 +501,45 @@ binary_sensor:
       sorting_group_id: Status
       sorting_weight: 0
 
+  ## Modbus life bit: flips on/off on every successful read of 0xFE06 (every 5 s via mt).
+  ## Stops flipping as soon as the inverter no longer answers.
+  - platform: template
+    name: "Modbus Life Bit"
+    id: modbus_life_bit
+    internal: true         # not sent to Home Assistant (would add a state change every 5 s)
+    icon: mdi:heart-pulse
+    entity_category: diagnostic
+    web_server:
+      sorting_group_id: Diagnostic
+      sorting_weight: 15
+
+  ## Modbus link status: on while the last successful 0xFE06 read is less than 20 s old
+  ## (4 polls). Never-read since boot counts as offline.
+  - platform: template
+    name: "Modbus Online"
+    id: modbus_online
+    icon: mdi:lan-check
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: |-
+      return id(modbus_last_rx_ms) != 0 && millis() - id(modbus_last_rx_ms) < 20000;
+    web_server:
+      sorting_group_id: Diagnostic
+      sorting_weight: 16
+
+  ## Home Assistant API connection. In HA this entity can only show "Connected" or become
+  ## "unavailable" (a disconnected ESP cannot report). On the ESP web page it shows both states.
+  - platform: template
+    name: "API Connected"
+    id: api_connected
+    icon: mdi:home-assistant
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: 'return api::global_api_server != nullptr && api::global_api_server->is_connected();'
+    web_server:
+      sorting_group_id: Diagnostic
+      sorting_weight: 11
+
 sensor:
   - name: "Atom temperature"
     id: atom_temperature
@@ -523,6 +590,12 @@ sensor:
     device_class: battery
     state_class: measurement
     accuracy_decimals: 0   # whole percent
+    ## Modbus life bit: every successful read of this register flips the life bit
+    on_value:
+      - lambda: |-
+          if (std::isnan(x)) return;
+          id(modbus_last_rx_ms) = millis();
+          id(modbus_life_bit).publish_state(!id(modbus_life_bit).state);
     web_server:
       sorting_group_id: Info
       sorting_weight: 3
@@ -724,6 +797,7 @@ sensor:
       - multiply: -1
     ## Watchdog (Custom / Manual only): if 0xFE16 reads something other than the target
     ## (non-zero) for 2 readings in a row (~10 s), re-send the energy manager setup (max once per minute).
+    ## With aecc_json_enabled: "false" it only counts (Setpoint Fallbacks) and logs, no re-send.
     on_value:
       - lambda: |-
           if (id(working_mode).active_index().value_or(0) != 1) { id(setpoint_fallbacks) = 0; return; }   // not Custom / Manual
@@ -739,7 +813,7 @@ sensor:
               (std::isnan(id(setpoint_fallback_total).state) ? 0 : id(setpoint_fallback_total).state) + 1);
           ESP_LOGW("ems", "setpoint reads %.0f W instead of %.0f W (+ = charge), %d in a row",
                    x, -target, id(setpoint_fallbacks));
-          if (id(setpoint_fallbacks) >= 2 && millis() - id(last_takeover_ms) > 60000) {
+          if (${aecc_json_enabled} && id(setpoint_fallbacks) >= 2 && millis() - id(last_takeover_ms) > 60000) {
             id(last_takeover_ms) = millis();
             id(setpoint_fallbacks) = 0;
             ESP_LOGW("ems", "re-sending energy manager setup");
@@ -828,25 +902,6 @@ sensor:
     web_server:
       sorting_group_id: Diagnostic
       sorting_weight: 33
-
-  ## 0xA04D: first of the grid-code trip thresholds (0xA04D-0xA0F9), as in makstech's example
-  - name: "Grid Overvoltage Trip"
-    id: grid_overvoltage_trip
-    icon: mdi:flash-alert
-    platform: modbus_controller
-    modbus_controller_id: mt_slow
-    register_type: holding
-    address: 0xA04D
-    value_type: U_WORD
-    unit_of_measurement: "V"
-    device_class: voltage
-    accuracy_decimals: 1
-    filters:
-      - multiply: 0.1
-    entity_category: diagnostic
-    web_server:
-      sorting_group_id: Diagnostic
-      sorting_weight: 34
 
 ## Lifetime energy counters, 52050-52053 and 52080-52081: 32-bit, low word first, 0.1 kWh
 ## (StekkerDeal/aecc-battery-local). Counted at the battery, behind the inverter. Read every 10 min.
@@ -947,6 +1002,63 @@ sensor:
       sorting_group_id: Info
       sorting_weight: 15
 
+
+  ## Free memory. A steady decline until a reboot = memory leak.
+  - platform: debug
+    free:
+      name: "Heap Free"
+      entity_category: diagnostic
+      web_server:
+        sorting_group_id: Diagnostic
+        sorting_weight: 17
+    min_free:
+      name: "Heap Min Free"
+      entity_category: diagnostic
+      web_server:
+        sorting_group_id: Diagnostic
+        sorting_weight: 18
+    block:
+      name: "Heap Max Block"
+      entity_category: diagnostic
+      web_server:
+        sorting_group_id: Diagnostic
+        sorting_weight: 19
+
+  ## Time since the last ESP restart. Drops back to 0 when the ESP rebooted (see Reset Reason).
+  - platform: uptime
+    name: "Uptime"
+    id: esp_uptime
+    update_interval: 60s
+    entity_category: diagnostic
+    web_server:
+      sorting_group_id: Diagnostic
+      sorting_weight: 10
+
+  - platform: template
+    name: "WiFi Disconnects"
+    id: wifi_disconnects
+    icon: mdi:wifi-off
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: never     # WiFi drops since boot
+    lambda: 'return id(wifi_disconnect_count);'
+    web_server:
+      sorting_group_id: Diagnostic
+      sorting_weight: 12
+
+  - platform: template
+    name: "API Disconnects"
+    id: api_disconnects
+    icon: mdi:lan-disconnect
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: never     # Home Assistant disconnects since boot
+    lambda: 'return id(api_disconnect_count);'
+    web_server:
+      sorting_group_id: Diagnostic
+      sorting_weight: 12
 
   - platform: template
     name: "EMS Errors"
@@ -1638,7 +1750,7 @@ select:
 
   ## MARSTEK: Forcible Charge/Discharge
   - platform: template
-    name: "Forcible Charge Discharge"   # entity: select.marstek_m1_forcible_charge_discharge ("/" is reserved in ESPHome names)
+    name: "Forcible Charge Discharge"   # entity: select.marstek_m4_forcible_charge_discharge ("/" is reserved in ESPHome names)
     id: forcible_mode
     icon: mdi:arrow-up-down
     options:
@@ -1938,8 +2050,15 @@ select:
 
 ###############################################################################
 ## JSON API CLIENT (energy manager on ${aecc_ip}:${aecc_port})
+## Switched by the aecc_json_enabled substitution: "false" = no request is ever sent.
 ###############################################################################
 globals:
+  - id: api_disconnect_count   # Home Assistant API disconnects since boot
+    type: int
+    initial_value: '0'
+  - id: wifi_disconnect_count  # WiFi drops since boot
+    type: int
+    initial_value: '0'
   - id: ems_state            # 0 idle, 1 request running in background task, 2 reply ready
     type: std::atomic<int>
   - id: ems_serial
@@ -1969,6 +2088,9 @@ globals:
     type: int
     initial_value: '0'
   - id: last_takeover_ms     # last time the energy manager setup was re-sent by the watchdog
+    type: uint32_t
+    initial_value: '0'
+  - id: modbus_last_rx_ms    # millis() of the last successful 0xFE06 (SOC) read
     type: uint32_t
     initial_value: '0'
 
@@ -2024,31 +2146,36 @@ script:
   ## StekkerDeal/aecc-battery-local), so the battery's own fallback command equals the target.
   ## 0 W -> idle slot (as StekkerDeal): the battery holds 0 W. 3026/3029 (base discharge) are forced
   ## off: positive values export unconditionally.
+  ## Does nothing with aecc_json_enabled: "false".
   - id: ems_take_control
     mode: restart
     then:
-      - script.execute:
-          id: ems_send
-          body: !lambda |-
-            int w = id(desired_power);
-            int min_soc = (std::isnan(id(discharge_limit).state) ? ${ems_min_soc} : (int) lroundf(id(discharge_limit).state));
-            int max_soc = (std::isnan(id(charge_limit).state) ? ${ems_max_soc} : (int) lroundf(id(charge_limit).state));
-            char slot[64];
-            if (w == 0)
-              snprintf(slot, sizeof(slot), "0,00:00,00:00,0,0,0,0,0,0,%d,%d", max_soc, min_soc);
-            else
-              snprintf(slot, sizeof(slot), "1,00:00,23:59,%d,0,6,5,0,0,%d,%d", w, max_soc, min_soc);
-            id(slot_power_pending) = w;
-            id(last_slot_send_ms) = millis();
-            float mc = id(max_charge_power).state, md = id(max_discharge_power).state;
-            int cap = (int) lroundf(std::max(std::isnan(mc) ? ${ems_max_charge}.0f : mc,
-                                             std::isnan(md) ? ${ems_max_discharge}.0f : md));
-            char extra[96];
-            snprintf(extra, sizeof(extra), "\"3023\":\"%d\",\"3024\":\"%d\",\"3039\":\"%d\",",
-                     min_soc, max_soc, cap);
-            return std::string("\"Set\":\"Energycontrolparameters\",\"SetControlInfo\":{"
-                               "\"3000\":\"1\",\"3020\":\"6\",\"3021\":\"0\",\"3022\":\"0\","
-                               "\"3026\":\"0\",\"3029\":\"0\",\"3030\":\"1\",") + extra + "\"3003\":\"" + slot + "\"}";
+      - if:
+          condition:
+            lambda: 'return ${aecc_json_enabled};'
+          then:
+            - script.execute:
+                id: ems_send
+                body: !lambda |-
+                  int w = id(desired_power);
+                  int min_soc = (std::isnan(id(discharge_limit).state) ? ${ems_min_soc} : (int) lroundf(id(discharge_limit).state));
+                  int max_soc = (std::isnan(id(charge_limit).state) ? ${ems_max_soc} : (int) lroundf(id(charge_limit).state));
+                  char slot[64];
+                  if (w == 0)
+                    snprintf(slot, sizeof(slot), "0,00:00,00:00,0,0,0,0,0,0,%d,%d", max_soc, min_soc);
+                  else
+                    snprintf(slot, sizeof(slot), "1,00:00,23:59,%d,0,6,5,0,0,%d,%d", w, max_soc, min_soc);
+                  id(slot_power_pending) = w;
+                  id(last_slot_send_ms) = millis();
+                  float mc = id(max_charge_power).state, md = id(max_discharge_power).state;
+                  int cap = (int) lroundf(std::max(std::isnan(mc) ? ${ems_max_charge}.0f : mc,
+                                                   std::isnan(md) ? ${ems_max_discharge}.0f : md));
+                  char extra[96];
+                  snprintf(extra, sizeof(extra), "\"3023\":\"%d\",\"3024\":\"%d\",\"3039\":\"%d\",",
+                           min_soc, max_soc, cap);
+                  return std::string("\"Set\":\"Energycontrolparameters\",\"SetControlInfo\":{"
+                                     "\"3000\":\"1\",\"3020\":\"6\",\"3021\":\"0\",\"3022\":\"0\","
+                                     "\"3026\":\"0\",\"3029\":\"0\",\"3030\":\"1\",") + extra + "\"3003\":\"" + slot + "\"}";
 
   ## A SOC limit changed: send it to the battery (not during the first 30 s, when values are restored at boot).
   ## Custom / Manual: force the slot interval to re-send the setup. Self-Consumption: re-send that mode.
@@ -2091,6 +2218,7 @@ script:
 
   ## Sends one newline-terminated JSON request in a background FreeRTOS task (never blocks the main loop).
   ## Requests are queued; one at a time, since the datalogger only serves one client.
+  ## With aecc_json_enabled: "false" every request is dropped here.
   - id: ems_send
     mode: queued
     max_runs: 5
@@ -2102,6 +2230,10 @@ script:
             lambda: 'return id(ems_state).load() == 0;'
           timeout: 60s             # a request can take up to 3 x 10 s
       - lambda: |-
+          if (!${aecc_json_enabled}) {
+            ESP_LOGD("ems", "JSON API disabled (aecc_json_enabled), request dropped");
+            return;
+          }
           if (id(ems_state).load() != 0) {
             ESP_LOGW("ems", "previous JSON request still running, request dropped");
             return;
@@ -2112,6 +2244,8 @@ script:
           ESP_LOGI("ems", "-> %s", req->c_str());
           auto task = [](void *arg) {
             std::string *rq = static_cast<std::string *>(arg);
+            {   // own scope: 'reply' must be destroyed BEFORE vTaskDelete(), which never returns.
+                // Without it every JSON request leaked the reply buffer (heap ran out -> crash/reboot).
             std::string reply;
             // The battery's WiFi module sometimes does not answer (busy / slow WiFi):
             // try up to 3 times, 2 s apart, before reporting an error.
@@ -2185,6 +2319,7 @@ script:
             while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r'))
               reply.pop_back();
             id(ems_reply) = reply;
+            }   // 'reply' freed here
             id(ems_state).store(2);   // hand the reply to the main loop
             delete rq;
             vTaskDelete(nullptr);
@@ -2300,7 +2435,8 @@ interval:
                   id: working_mode
                   options: "Custom / Manual"
               - lambda: |-
-                  return id(ems_state).load() == 0 &&
+                  return ${aecc_json_enabled} &&
+                         id(ems_state).load() == 0 &&
                          id(slot_power_pending) == 99999 &&
                          id(desired_power) != id(slot_power_sent) &&
                          millis() - id(desired_since_ms) > 2000 &&
